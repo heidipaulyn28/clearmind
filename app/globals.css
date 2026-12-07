@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+/* ClearMind color palette. Each color has a name we can use anywhere. */
+@theme {
+  --color-cream-50: #fff9ee;
+  --color-cream-100: #fff3dc;
+
+  --color-sage-100: #e6efdf;
+  --color-sage-300: #b7d1a8;
+  --color-sage-600: #6e9460;
+
+  --color-pond-100: #e3f0fa;
+  --color-pond-300: #b5d6ee;
+
+  --color-butter-100: #fff6c9;
+  --color-butter-300: #fbe48a;
+
+  --color-blush-100: #fde6ec;
+  --color-blush-300: #f7bfce;
+
+  --color-lavender-100: #eee8f8;
+  --color-lavender-300: #cfc0eb;
+
+  --color-cocoa-500: #8a6a55;
+  --color-cocoa-700: #5c4535;
+}
+
+body {
+  background-color: var(--color-cream-50);
+  color: var(--color-cocoa-700);
+}body {
+  font-family: var(--font-nunito), sans-serif;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-quicksand), sans-serif;
+}
