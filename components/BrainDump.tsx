@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 type ListName = "inbox" | "todo" | "plan" | "remember";
@@ -18,6 +18,14 @@ type CategoryKey =
   | "travel"
   | "entertainment_learning";
 
+type Priority = "urgent" | "high" | "medium" | "low" | "someday";
+type Status =
+  | "not_started"
+  | "in_progress"
+  | "completed"
+  | "postponed"
+  | "cancelled";
+
 type Thought = {
   id: string;
   text: string;
@@ -25,9 +33,22 @@ type Thought = {
   done: boolean;
   category: CategoryKey | null;
   title: string | null;
+  priority: Priority | null;
+  status: Status;
   created_at: string;
   updated_at: string;
 };
+
+type Subtask = {
+  id: string;
+  thought_id: string;
+  text: string;
+  done: boolean;
+  position: number;
+  created_at: string;
+};
+
+type StepDraft = { thoughtId: string; steps: string[] };
 
 type Suggestion = {
   id: string;
@@ -36,6 +57,8 @@ type Suggestion = {
   category: CategoryKey | null;
   reason: string;
 };
+
+type PendingDelete = { key: string; ids: string[]; label: string };
 
 type OldThought = {
   id: string;
@@ -47,6 +70,7 @@ type OldThought = {
 };
 
 const OLD_STORAGE_KEY = "clearmind-thoughts";
+const UNDO_MS = 8000;
 
 const LISTS: { key: ListName; label: string; emoji: string }[] = [
   { key: "inbox", label: "Inbox", emoji: "📥" },
@@ -69,6 +93,30 @@ const CATEGORIES: { key: CategoryKey; label: string; emoji: string }[] = [
   { key: "entertainment_learning", label: "Entertainment & Learning", emoji: "📚" },
 ];
 
+const PRIORITIES: { key: Priority; label: string; badge: string }[] = [
+  { key: "urgent", label: "Urgent", badge: "bg-blush-300" },
+  { key: "high", label: "High", badge: "bg-butter-300" },
+  { key: "medium", label: "Medium", badge: "bg-pond-300" },
+  { key: "low", label: "Low", badge: "bg-sage-300" },
+  { key: "someday", label: "Someday", badge: "bg-lavender-300" },
+];
+
+const PRIORITY_RANK: Record<Priority, number> = {
+  urgent: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+  someday: 4,
+};
+
+const STATUSES: { key: Status; label: string; emoji: string }[] = [
+  { key: "not_started", label: "Not started", emoji: "🌰" },
+  { key: "in_progress", label: "In progress", emoji: "🌿" },
+  { key: "completed", label: "Completed", emoji: "🌸" },
+  { key: "postponed", label: "Postponed", emoji: "🌙" },
+  { key: "cancelled", label: "Cancelled", emoji: "🍂" },
+];
+
 const EMPTY_MESSAGES: Record<ListName, string> = {
   inbox: "Nothing here yet. Whatever's on your mind can go in the box above. 🌱",
   todo: "No to-dos yet. Move a thought here when it's something to do.",
@@ -78,6 +126,11 @@ const EMPTY_MESSAGES: Record<ListName, string> = {
 
 function categoryInfo(key: CategoryKey | null) {
   return CATEGORIES.find((c) => c.key === key);
+}
+
+function shortLabel(t: { title: string | null; text: string }) {
+  const s = (t.title && t.title.trim()) || t.text;
+  return s.length > 40 ? s.slice(0, 37) + "..." : s;
 }
 
 function readOldThoughts(): OldThought[] {
@@ -100,10 +153,14 @@ export default function BrainDump() {
 
   const [text, setText] = useState("");
   const [thoughts, setThoughts] = useState<Thought[]>([]);
+  const [subtasks, setSubtasks] = useState<Subtask[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const [activeTab, setActiveTab] = useState<ListName>("inbox");
   const [categoryFilter, setCategoryFilter] = useState<CategoryKey | "all">("all");
+  const [priorityFilter, setPriorityFilter] = useState<Priority | "all" | "none">("all");
+  const [statusFilter, setStatusFilter] = useState<Status | "active" | "all">("all");
+  const [sortMode, setSortMode] = useState<"newest" | "priority">("newest");
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
@@ -119,6 +176,17 @@ export default function BrainDump() {
   const [organizing, setOrganizing] = useState(false);
   const [organizeMessage, setOrganizeMessage] = useState("");
 
+  const [stepDraft, setStepDraft] = useState<StepDraft | null>(null);
+  const [breakingId, setBreakingId] = useState<string | null>(null);
+  const [stepMessage, setStepMessage] = useState("");
+
+  // The three-dot menu, selecting several, and undoable deletes
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [pending, setPending] = useState<PendingDelete[]>([]);
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
   useEffect(() => {
     async function load() {
       const { data, error } = await supabase
@@ -133,16 +201,58 @@ export default function BrainDump() {
       } else {
         setThoughts(data as Thought[]);
       }
+
+      const { data: stepData, error: stepError } = await supabase
+        .from("subtasks")
+        .select("*")
+        .order("position", { ascending: true });
+
+      if (stepError) {
+        setErrorMessage(
+          `I couldn't load your steps: ${stepError.message}. Your thoughts are still safe.`
+        );
+      } else {
+        setSubtasks(stepData as Subtask[]);
+      }
+
       setLoading(false);
     }
     load();
     setOldCount(readOldThoughts().length);
   }, [supabase]);
 
-  // One helper that changes a thought in the database and on screen.
+  // Close the three-dot menu when you tap elsewhere or press Escape.
+  useEffect(() => {
+    if (!menuId) return;
+    function onDown(e: PointerEvent) {
+      const el = e.target as HTMLElement | null;
+      if (!el?.closest("[data-menu-root]")) setMenuId(null);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setMenuId(null);
+    }
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuId]);
+
+  // If you leave the page, waiting deletes are simply cancelled (nothing is lost).
+  useEffect(() => {
+    const active = timers.current;
+    return () => {
+      active.forEach((t) => clearTimeout(t));
+      active.clear();
+    };
+  }, []);
+
   async function updateThought(
     id: string,
-    changes: Partial<Pick<Thought, "list" | "category" | "title" | "done">>
+    changes: Partial<
+      Pick<Thought, "list" | "category" | "title" | "done" | "priority" | "status">
+    >
   ): Promise<boolean> {
     setErrorMessage("");
     const { data, error } = await supabase
@@ -184,21 +294,81 @@ export default function BrainDump() {
     setActiveTab("inbox");
   }
 
-  async function deleteThought(id: string) {
-    const sure = window.confirm("Delete this thought? This can't be undone.");
-    if (!sure) return;
-    setErrorMessage("");
+  // ---------- DELETING (with Undo) ----------
 
-    const { error } = await supabase.from("brain_dumps").delete().eq("id", id);
-    if (error) {
-      setErrorMessage(`I couldn't delete that: ${error.message}`);
+  async function finishDelete(key: string, ids: string[]) {
+    timers.current.delete(key);
+
+    const { error: stepsError } = await supabase
+      .from("subtasks")
+      .delete()
+      .in("thought_id", ids);
+    if (stepsError) {
+      setErrorMessage(`I couldn't delete that, so I brought it back: ${stepsError.message}`);
+      setPending((prev) => prev.filter((p) => p.key !== key));
       return;
     }
-    setThoughts((prev) => prev.filter((t) => t.id !== id));
-    setSuggestions((prev) => prev.filter((s) => s.id !== id));
+
+    const { error } = await supabase.from("brain_dumps").delete().in("id", ids);
+    if (error) {
+      setErrorMessage(`I couldn't delete that, so I brought it back: ${error.message}`);
+      setPending((prev) => prev.filter((p) => p.key !== key));
+      return;
+    }
+
+    setThoughts((prev) => prev.filter((t) => !ids.includes(t.id)));
+    setSubtasks((prev) => prev.filter((s) => !ids.includes(s.thought_id)));
+    setPending((prev) => prev.filter((p) => p.key !== key));
   }
 
+  function requestDelete(ids: string[], label: string) {
+    if (ids.length === 0) return;
+    const key = crypto.randomUUID();
+    setPending((prev) => [...prev, { key, ids, label }]);
+
+    if (editingId && ids.includes(editingId)) {
+      setEditingId(null);
+      setEditText("");
+    }
+    setStepDraft((prev) => (prev && ids.includes(prev.thoughtId) ? null : prev));
+    setSuggestions((prev) => prev.filter((s) => !ids.includes(s.id)));
+    setMenuId(null);
+
+    timers.current.set(
+      key,
+      setTimeout(() => finishDelete(key, ids), UNDO_MS)
+    );
+  }
+
+  function undoDelete(key: string) {
+    const timer = timers.current.get(key);
+    if (timer) clearTimeout(timer);
+    timers.current.delete(key);
+    setPending((prev) => prev.filter((p) => p.key !== key));
+  }
+
+  function deleteSelected() {
+    const ids = selected;
+    requestDelete(ids, `${ids.length} thought${ids.length === 1 ? "" : "s"}`);
+    setSelected([]);
+    setSelectMode(false);
+  }
+
+  function toggleSelected(id: string) {
+    setSelected((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }
+
+  function leaveSelectMode() {
+    setSelectMode(false);
+    setSelected([]);
+  }
+
+  // ---------- EDITING ----------
+
   function startEdit(thought: Thought) {
+    setMenuId(null);
     setEditingId(thought.id);
     setEditText(thought.text);
   }
@@ -273,7 +443,7 @@ export default function BrainDump() {
     setOrganizeMessage("");
     setErrorMessage("");
 
-    const inbox = thoughts.filter((t) => t.list === "inbox").slice(0, 15);
+    const inbox = liveThoughts.filter((t) => t.list === "inbox").slice(0, 40);
     if (inbox.length === 0) {
       setOrganizeMessage("Your inbox is empty, so there's nothing to organize. 🌱");
       return;
@@ -305,8 +475,6 @@ export default function BrainDump() {
         return;
       }
 
-      // Keep every suggestion. A thought the AI wasn't sure about stays
-      // in the Inbox but can still get a title and category if you like.
       const found: Suggestion[] = result.suggestions ?? [];
       setSuggestions(found);
       setOrganizeMessage(
@@ -355,34 +523,178 @@ export default function BrainDump() {
     setSuggestions((prev) => prev.filter((s) => !done.has(s.id)));
   }
 
+  // ---------- BREAKING A TASK INTO STEPS ----------
+
+  async function breakIntoSteps(thought: Thought) {
+    setStepMessage("");
+    setErrorMessage("");
+    setBreakingId(thought.id);
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        setStepMessage("Please sign in again, then try once more.");
+        return;
+      }
+
+      const response = await fetch("/api/breakdown", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ text: thought.text }),
+      });
+      const result = await response.json();
+
+      if (!response.ok) {
+        setStepMessage(result.error ?? "Something went wrong. Nothing was changed.");
+        return;
+      }
+
+      setStepDraft({ thoughtId: thought.id, steps: result.steps ?? [] });
+    } catch {
+      setStepMessage(
+        "I couldn't reach the helper. Check your internet and try again. Nothing was changed."
+      );
+    } finally {
+      setBreakingId(null);
+    }
+  }
+
+  function changeDraftStep(index: number, value: string) {
+    setStepDraft((prev) =>
+      prev
+        ? { ...prev, steps: prev.steps.map((s, i) => (i === index ? value : s)) }
+        : prev
+    );
+  }
+
+  function removeDraftStep(index: number) {
+    setStepDraft((prev) =>
+      prev ? { ...prev, steps: prev.steps.filter((_, i) => i !== index) } : prev
+    );
+  }
+
+  function addDraftStep() {
+    setStepDraft((prev) => (prev ? { ...prev, steps: [...prev.steps, ""] } : prev));
+  }
+
+  async function saveSteps() {
+    if (!stepDraft) return;
+    setErrorMessage("");
+
+    const cleaned = stepDraft.steps.map((s) => s.trim()).filter((s) => s !== "");
+    if (cleaned.length === 0) {
+      setStepDraft(null);
+      return;
+    }
+
+    const start = subtasks.filter((s) => s.thought_id === stepDraft.thoughtId).length;
+    const rows = cleaned.map((stepText, i) => ({
+      thought_id: stepDraft.thoughtId,
+      text: stepText,
+      position: start + i,
+    }));
+
+    const { data, error } = await supabase.from("subtasks").insert(rows).select();
+    if (error) {
+      setErrorMessage(`I couldn't save those steps: ${error.message}. Nothing was lost.`);
+      return;
+    }
+    setSubtasks((prev) => [...prev, ...(data as Subtask[])]);
+    setStepDraft(null);
+  }
+
+  async function toggleStep(step: Subtask) {
+    setErrorMessage("");
+    const { data, error } = await supabase
+      .from("subtasks")
+      .update({ done: !step.done })
+      .eq("id", step.id)
+      .select()
+      .single();
+
+    if (error) {
+      setErrorMessage(`I couldn't update that step: ${error.message}`);
+      return;
+    }
+    setSubtasks((prev) => prev.map((s) => (s.id === step.id ? (data as Subtask) : s)));
+  }
+
+  async function deleteStep(id: string) {
+    setErrorMessage("");
+    const { error } = await supabase.from("subtasks").delete().eq("id", id);
+    if (error) {
+      setErrorMessage(`I couldn't remove that step: ${error.message}`);
+      return;
+    }
+    setSubtasks((prev) => prev.filter((s) => s.id !== id));
+  }
+
   function openTab(list: ListName) {
     setActiveTab(list);
     setSearchTerm("");
   }
 
   // --- Work out what to show ---
+  // Thoughts waiting for their Undo timer are hidden everywhere.
+  const pendingIds = new Set(pending.flatMap((p) => p.ids));
+  const liveThoughts = thoughts.filter((t) => !pendingIds.has(t.id));
+
   const query = searchTerm.trim().toLowerCase();
   const isSearching = query !== "";
 
   let visibleThoughts = isSearching
-    ? thoughts.filter(
+    ? liveThoughts.filter(
         (t) =>
           t.text.toLowerCase().includes(query) ||
           (t.title ?? "").toLowerCase().includes(query)
       )
-    : thoughts.filter((t) => t.list === activeTab);
+    : liveThoughts.filter((t) => t.list === activeTab);
 
   if (categoryFilter !== "all") {
     visibleThoughts = visibleThoughts.filter((t) => t.category === categoryFilter);
+  }
+
+  if (priorityFilter !== "all") {
+    visibleThoughts = visibleThoughts.filter((t) =>
+      priorityFilter === "none" ? t.priority === null : t.priority === priorityFilter
+    );
+  }
+
+  if (statusFilter === "active") {
+    visibleThoughts = visibleThoughts.filter(
+      (t) => t.status === "not_started" || t.status === "in_progress"
+    );
+  } else if (statusFilter !== "all") {
+    visibleThoughts = visibleThoughts.filter((t) => t.status === statusFilter);
   }
 
   if (!isSearching && activeTab === "todo" && hideDone) {
     visibleThoughts = visibleThoughts.filter((t) => !t.done);
   }
 
-  const todoTotal = thoughts.filter((t) => t.list === "todo").length;
-  const todoDone = thoughts.filter((t) => t.list === "todo" && t.done).length;
-  const inboxCount = thoughts.filter((t) => t.list === "inbox").length;
+  if (sortMode === "priority") {
+    visibleThoughts = [...visibleThoughts].sort(
+      (a, b) =>
+        (a.priority ? PRIORITY_RANK[a.priority] : 5) -
+        (b.priority ? PRIORITY_RANK[b.priority] : 5)
+    );
+  }
+
+  const todoItems = liveThoughts.filter(
+    (t) => t.list === "todo" && t.status !== "cancelled"
+  );
+  const todoTotal = todoItems.length;
+  const todoDone = todoItems.filter((t) => t.done).length;
+  const inboxCount = liveThoughts.filter((t) => t.list === "inbox").length;
+
+  const filtersActive =
+    categoryFilter !== "all" ||
+    priorityFilter !== "all" ||
+    statusFilter !== "all";
 
   return (
     <section className="rounded-3xl bg-butter-100 p-5 shadow-sm">
@@ -438,8 +750,8 @@ export default function BrainDump() {
         </button>
       </div>
       <p className="mt-2 text-xs text-cocoa-500">
-        Organizing sends your Inbox thoughts to Google&apos;s Gemini for
-        suggestions. Your journal is never sent.
+        Organizing and breaking into steps send that thought to Google&apos;s
+        Gemini for suggestions. Your journal is never sent.
       </p>
 
       {organizeMessage && <p className="mt-3 text-sm">{organizeMessage}</p>}
@@ -529,7 +841,7 @@ export default function BrainDump() {
                       onClick={() => skipSuggestion(s.id)}
                       className="rounded-full bg-blush-100 px-4 py-1 text-sm font-bold"
                     >
-                      Skip
+                      Keep as is
                     </button>
                   </div>
                 </li>
@@ -548,7 +860,7 @@ export default function BrainDump() {
               onClick={() => setSuggestions([])}
               className="rounded-full bg-cream-50 px-5 py-2 text-sm font-bold"
             >
-              Not now
+              I&apos;ll sort these myself
             </button>
           </div>
         </div>
@@ -575,7 +887,7 @@ export default function BrainDump() {
 
       <div className="mt-4 flex flex-wrap gap-2">
         {LISTS.map((list) => {
-          const count = thoughts.filter((t) => t.list === list.key).length;
+          const count = liveThoughts.filter((t) => t.list === list.key).length;
           const isActive = !isSearching && activeTab === list.key;
           return (
             <button
@@ -592,23 +904,129 @@ export default function BrainDump() {
         })}
       </div>
 
-      <label className="mt-3 block text-sm text-cocoa-500">
-        Show category:{" "}
-        <select
-          value={categoryFilter}
-          onChange={(e) =>
-            setCategoryFilter(e.target.value as CategoryKey | "all")
-          }
-          className="rounded-full bg-cream-50 px-3 py-1 text-sm text-cocoa-700"
+      {/* FILTERS AND SORTING */}
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-cocoa-500">
+        <label>
+          Category:{" "}
+          <select
+            value={categoryFilter}
+            onChange={(e) =>
+              setCategoryFilter(e.target.value as CategoryKey | "all")
+            }
+            className="rounded-full bg-cream-50 px-3 py-1 text-sm text-cocoa-700"
+          >
+            <option value="all">All</option>
+            {CATEGORIES.map((c) => (
+              <option key={c.key} value={c.key}>
+                {c.emoji} {c.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label>
+          Priority:{" "}
+          <select
+            value={priorityFilter}
+            onChange={(e) =>
+              setPriorityFilter(e.target.value as Priority | "all" | "none")
+            }
+            className="rounded-full bg-cream-50 px-3 py-1 text-sm text-cocoa-700"
+          >
+            <option value="all">All</option>
+            {PRIORITIES.map((p) => (
+              <option key={p.key} value={p.key}>
+                {p.label}
+              </option>
+            ))}
+            <option value="none">No priority</option>
+          </select>
+        </label>
+
+        <label>
+          Status:{" "}
+          <select
+            value={statusFilter}
+            onChange={(e) =>
+              setStatusFilter(e.target.value as Status | "active" | "all")
+            }
+            className="rounded-full bg-cream-50 px-3 py-1 text-sm text-cocoa-700"
+          >
+            <option value="all">All</option>
+            <option value="active">Active (not started + in progress)</option>
+            {STATUSES.map((s) => (
+              <option key={s.key} value={s.key}>
+                {s.emoji} {s.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label>
+          Sort:{" "}
+          <select
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as "newest" | "priority")}
+            className="rounded-full bg-cream-50 px-3 py-1 text-sm text-cocoa-700"
+          >
+            <option value="newest">Newest first</option>
+            <option value="priority">Priority first</option>
+          </select>
+        </label>
+
+        {filtersActive && (
+          <button
+            onClick={() => {
+              setCategoryFilter("all");
+              setPriorityFilter("all");
+              setStatusFilter("all");
+            }}
+            className="rounded-full bg-lavender-100 px-3 py-1 text-xs font-bold text-cocoa-700"
+          >
+            Clear filters
+          </button>
+        )}
+
+        <button
+          onClick={() => (selectMode ? leaveSelectMode() : setSelectMode(true))}
+          aria-pressed={selectMode}
+          className={`rounded-full px-3 py-1 text-xs font-bold ${
+            selectMode ? "bg-sage-600 text-white" : "bg-pond-100 text-cocoa-700"
+          }`}
         >
-          <option value="all">All categories</option>
-          {CATEGORIES.map((c) => (
-            <option key={c.key} value={c.key}>
-              {c.emoji} {c.label}
-            </option>
-          ))}
-        </select>
-      </label>
+          {selectMode ? "Done selecting" : "Select several"}
+        </button>
+      </div>
+
+      {/* BAR FOR SELECTING SEVERAL */}
+      {selectMode && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-pond-100 p-3 text-sm">
+          <span className="font-bold">
+            {selected.length} selected
+          </span>
+          <button
+            onClick={() => setSelected(visibleThoughts.map((t) => t.id))}
+            className="rounded-full bg-cream-50 px-3 py-1 text-xs font-bold"
+          >
+            Select all shown
+          </button>
+          <button
+            onClick={() => setSelected([])}
+            disabled={selected.length === 0}
+            className="rounded-full bg-cream-50 px-3 py-1 text-xs font-bold disabled:opacity-40"
+          >
+            Clear
+          </button>
+          <button
+            onClick={deleteSelected}
+            disabled={selected.length === 0}
+            className="rounded-full bg-blush-300 px-4 py-1 text-xs font-bold disabled:opacity-40"
+          >
+            Delete selected
+          </button>
+          <span className="text-xs text-cocoa-500">You can undo for a few seconds.</span>
+        </div>
+      )}
 
       {isSearching && (
         <p className="mt-3 text-sm text-cocoa-500">
@@ -633,14 +1051,18 @@ export default function BrainDump() {
         </div>
       )}
 
+      {stepMessage && (
+        <p className="mt-3 rounded-2xl bg-blush-100 p-3 text-sm">{stepMessage}</p>
+      )}
+
       {loading ? (
         <p className="mt-4 text-cocoa-500">Opening your thoughts... 🌱</p>
       ) : visibleThoughts.length === 0 ? (
         <p className="mt-4 text-cocoa-500">
           {isSearching
             ? `Nothing found for "${searchTerm.trim()}". Try a different word. 🌱`
-            : categoryFilter !== "all"
-            ? "Nothing here with that category yet. 🌱"
+            : filtersActive
+            ? "Nothing here matches those filters. Try clearing them. 🌱"
             : hideDone && activeTab === "todo" && todoTotal > 0
             ? "Everything here is done. Lovely work! 🌸"
             : EMPTY_MESSAGES[activeTab]}
@@ -650,8 +1072,25 @@ export default function BrainDump() {
           {visibleThoughts.map((thought) => {
             const home = LISTS.find((l) => l.key === thought.list);
             const cat = categoryInfo(thought.category);
+            const priority = PRIORITIES.find((p) => p.key === thought.priority);
+            const statusInfo = STATUSES.find((s) => s.key === thought.status);
+            const steps = subtasks
+              .filter((s) => s.thought_id === thought.id)
+              .sort((a, b) => a.position - b.position);
+            const stepsDone = steps.filter((s) => s.done).length;
+            const isDrafting = stepDraft?.thoughtId === thought.id;
+            const canBreakDown = thought.list === "todo" || thought.list === "plan";
+            const muted = thought.status === "cancelled" || thought.status === "postponed";
+            const isSelected = selected.includes(thought.id);
+            const menuOpen = menuId === thought.id;
+
             return (
-              <li key={thought.id} className="rounded-2xl bg-cream-50 p-4">
+              <li
+                key={thought.id}
+                className={`rounded-2xl bg-cream-50 p-4 ${muted ? "opacity-70" : ""} ${
+                  isSelected ? "ring-2 ring-sage-600" : ""
+                }`}
+              >
                 {editingId === thought.id ? (
                   <div>
                     <textarea
@@ -678,123 +1117,334 @@ export default function BrainDump() {
                   </div>
                 ) : (
                   <div>
-                    <div className="mb-2 flex flex-wrap gap-2">
-                      {isSearching && home && (
-                        <span className="rounded-full bg-sage-100 px-3 py-1 text-xs font-bold">
-                          {home.emoji} {home.label}
-                        </span>
-                      )}
-                      {cat && (
-                        <span className="rounded-full bg-pond-100 px-3 py-1 text-xs font-bold">
-                          {cat.emoji} {cat.label}
-                        </span>
-                      )}
-                    </div>
-
                     <div className="flex items-start gap-3">
-                      {thought.list === "todo" && (
+                      {selectMode && (
                         <input
                           type="checkbox"
-                          checked={thought.done}
-                          onChange={() =>
-                            updateThought(thought.id, { done: !thought.done })
-                          }
-                          aria-label="Mark as done"
-                          className="mt-1 h-5 w-5 shrink-0 accent-sage-600"
+                          checked={isSelected}
+                          onChange={() => toggleSelected(thought.id)}
+                          aria-label="Select this thought"
+                          className="mt-1 h-6 w-6 shrink-0 accent-sage-600"
                         />
                       )}
-                      <div>
-                        {thought.title && (
-                          <p
-                            className={`font-bold ${
-                              thought.list === "todo" && thought.done
-                                ? "text-cocoa-500 line-through"
-                                : ""
-                            }`}
-                          >
-                            {thought.title}
-                          </p>
-                        )}
-                        <p
-                          className={`whitespace-pre-wrap ${
-                            thought.title ? "text-sm text-cocoa-500" : ""
-                          } ${
-                            thought.list === "todo" && thought.done
-                              ? "line-through"
-                              : ""
-                          }`}
+
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-2 flex flex-wrap gap-2">
+                          {isSearching && home && (
+                            <span className="rounded-full bg-sage-100 px-3 py-1 text-xs font-bold">
+                              {home.emoji} {home.label}
+                            </span>
+                          )}
+                          {priority && (
+                            <span
+                              className={`rounded-full px-3 py-1 text-xs font-bold ${priority.badge}`}
+                            >
+                              {priority.label}
+                            </span>
+                          )}
+                          {statusInfo && thought.status !== "not_started" && (
+                            <span className="rounded-full bg-lavender-100 px-3 py-1 text-xs font-bold">
+                              {statusInfo.emoji} {statusInfo.label}
+                            </span>
+                          )}
+                          {cat && (
+                            <span className="rounded-full bg-pond-100 px-3 py-1 text-xs font-bold">
+                              {cat.emoji} {cat.label}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-start gap-3">
+                          {thought.list === "todo" && (
+                            <input
+                              type="checkbox"
+                              checked={thought.done}
+                              onChange={() =>
+                                updateThought(thought.id, { done: !thought.done })
+                              }
+                              aria-label="Mark as done"
+                              className="mt-1 h-5 w-5 shrink-0 accent-sage-600"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            {thought.title && (
+                              <p
+                                className={`font-bold ${
+                                  thought.list === "todo" && thought.done
+                                    ? "text-cocoa-500 line-through"
+                                    : ""
+                                }`}
+                              >
+                                {thought.title}
+                              </p>
+                            )}
+                            <p
+                              className={`whitespace-pre-wrap break-words ${
+                                thought.title ? "text-sm text-cocoa-500" : ""
+                              } ${
+                                thought.list === "todo" && thought.done
+                                  ? "line-through"
+                                  : ""
+                              }`}
+                            >
+                              {thought.text}
+                            </p>
+                            <p className="mt-1 text-xs text-cocoa-500">
+                              {new Date(thought.created_at).toLocaleString()}
+                              {thought.updated_at !== thought.created_at
+                                ? " · edited"
+                                : ""}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* THE THREE-DOT MENU */}
+                      <div className="relative shrink-0" data-menu-root>
+                        <button
+                          onClick={() => setMenuId(menuOpen ? null : thought.id)}
+                          aria-label="More options"
+                          aria-haspopup="menu"
+                          aria-expanded={menuOpen}
+                          className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-xl font-bold"
                         >
-                          {thought.text}
-                        </p>
-                        <p className="mt-1 text-xs text-cocoa-500">
-                          {new Date(thought.created_at).toLocaleString()}
-                          {thought.updated_at !== thought.created_at
-                            ? " · edited"
-                            : ""}
-                        </p>
+                          ⋯
+                        </button>
+
+                        {menuOpen && (
+                          <div
+                            role="menu"
+                            className="absolute right-0 top-full z-20 mt-1 flex w-64 flex-col gap-2 rounded-2xl bg-white p-3 shadow-lg"
+                          >
+                            <label className="text-xs text-cocoa-500">
+                              Move to
+                              <select
+                                value={thought.list}
+                                onChange={(e) =>
+                                  updateThought(thought.id, {
+                                    list: e.target.value as ListName,
+                                  })
+                                }
+                                className="mt-1 w-full rounded-full bg-lavender-100 px-3 py-2 text-sm text-cocoa-700"
+                              >
+                                {LISTS.map((list) => (
+                                  <option key={list.key} value={list.key}>
+                                    {list.emoji} {list.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="text-xs text-cocoa-500">
+                              Category
+                              <select
+                                value={thought.category ?? ""}
+                                onChange={(e) =>
+                                  updateThought(thought.id, {
+                                    category:
+                                      e.target.value === ""
+                                        ? null
+                                        : (e.target.value as CategoryKey),
+                                  })
+                                }
+                                className="mt-1 w-full rounded-full bg-lavender-100 px-3 py-2 text-sm text-cocoa-700"
+                              >
+                                <option value="">None</option>
+                                {CATEGORIES.map((c) => (
+                                  <option key={c.key} value={c.key}>
+                                    {c.emoji} {c.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="text-xs text-cocoa-500">
+                              Priority
+                              <select
+                                value={thought.priority ?? ""}
+                                onChange={(e) =>
+                                  updateThought(thought.id, {
+                                    priority:
+                                      e.target.value === ""
+                                        ? null
+                                        : (e.target.value as Priority),
+                                  })
+                                }
+                                className="mt-1 w-full rounded-full bg-lavender-100 px-3 py-2 text-sm text-cocoa-700"
+                              >
+                                <option value="">None</option>
+                                {PRIORITIES.map((p) => (
+                                  <option key={p.key} value={p.key}>
+                                    {p.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="text-xs text-cocoa-500">
+                              Status
+                              <select
+                                value={thought.status}
+                                onChange={(e) =>
+                                  updateThought(thought.id, {
+                                    status: e.target.value as Status,
+                                  })
+                                }
+                                className="mt-1 w-full rounded-full bg-lavender-100 px-3 py-2 text-sm text-cocoa-700"
+                              >
+                                {STATUSES.map((s) => (
+                                  <option key={s.key} value={s.key}>
+                                    {s.emoji} {s.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <button
+                              role="menuitem"
+                              onClick={() => startEdit(thought)}
+                              className="rounded-full bg-pond-100 px-3 py-2 text-left text-sm font-bold"
+                            >
+                              ✏️ Edit text
+                            </button>
+                            <button
+                              role="menuitem"
+                              onClick={() =>
+                                requestDelete([thought.id], shortLabel(thought))
+                              }
+                              className="rounded-full bg-blush-100 px-3 py-2 text-left text-sm font-bold"
+                            >
+                              🗑️ Delete
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <label className="text-sm text-cocoa-500">
-                        Move to:{" "}
-                        <select
-                          value={thought.list}
-                          onChange={(e) =>
-                            updateThought(thought.id, {
-                              list: e.target.value as ListName,
-                            })
-                          }
-                          className="rounded-full bg-lavender-100 px-3 py-1 text-sm text-cocoa-700"
-                        >
-                          {LISTS.map((list) => (
-                            <option key={list.key} value={list.key}>
-                              {list.label}
-                            </option>
+                    {/* SAVED STEPS */}
+                    {steps.length > 0 && (
+                      <div className="mt-3 rounded-2xl bg-sage-100 p-3">
+                        <p className="text-xs font-bold text-cocoa-500">
+                          {stepsDone} of {steps.length} steps done 🌱
+                        </p>
+                        <ul className="mt-2 flex flex-col gap-2">
+                          {steps.map((step) => (
+                            <li key={step.id} className="flex items-start gap-2">
+                              <input
+                                type="checkbox"
+                                checked={step.done}
+                                onChange={() => toggleStep(step)}
+                                aria-label="Mark step as done"
+                                className="mt-1 h-4 w-4 shrink-0 accent-sage-600"
+                              />
+                              <span
+                                className={`flex-1 text-sm ${
+                                  step.done ? "text-cocoa-500 line-through" : ""
+                                }`}
+                              >
+                                {step.text}
+                              </span>
+                              <button
+                                onClick={() => deleteStep(step.id)}
+                                aria-label="Remove step"
+                                className="shrink-0 rounded-full bg-cream-50 px-2 text-xs"
+                              >
+                                ✕
+                              </button>
+                            </li>
                           ))}
-                        </select>
-                      </label>
-                      <label className="text-sm text-cocoa-500">
-                        Category:{" "}
-                        <select
-                          value={thought.category ?? ""}
-                          onChange={(e) =>
-                            updateThought(thought.id, {
-                              category:
-                                e.target.value === ""
-                                  ? null
-                                  : (e.target.value as CategoryKey),
-                            })
-                          }
-                          className="rounded-full bg-lavender-100 px-3 py-1 text-sm text-cocoa-700"
-                        >
-                          <option value="">None</option>
-                          {CATEGORIES.map((c) => (
-                            <option key={c.key} value={c.key}>
-                              {c.emoji} {c.label}
-                            </option>
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* STEP REVIEW BOX: nothing is saved until you approve */}
+                    {isDrafting && stepDraft && (
+                      <div className="mt-3 rounded-2xl bg-lavender-100 p-3">
+                        <p className="text-sm font-bold">Suggested steps 🌸</p>
+                        <p className="text-xs text-cocoa-500">
+                          Edit, remove or add steps. Nothing is saved until you
+                          click Save steps.
+                        </p>
+                        <ul className="mt-2 flex flex-col gap-2">
+                          {stepDraft.steps.map((stepText, index) => (
+                            <li key={index} className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={stepText}
+                                maxLength={120}
+                                onChange={(e) => changeDraftStep(index, e.target.value)}
+                                aria-label={`Step ${index + 1}`}
+                                className="w-full rounded-2xl border-2 border-butter-300 bg-white px-3 py-1 text-sm focus:outline-none focus:border-sage-600"
+                              />
+                              <button
+                                onClick={() => removeDraftStep(index)}
+                                aria-label="Remove this suggested step"
+                                className="shrink-0 rounded-full bg-blush-100 px-3 py-1 text-xs"
+                              >
+                                ✕
+                              </button>
+                            </li>
                           ))}
-                        </select>
-                      </label>
+                        </ul>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button
+                            onClick={saveSteps}
+                            className="rounded-full bg-sage-600 px-4 py-1 text-sm font-bold text-white"
+                          >
+                            Save steps
+                          </button>
+                          <button
+                            onClick={addDraftStep}
+                            className="rounded-full bg-cream-50 px-4 py-1 text-sm font-bold"
+                          >
+                            + Add a step
+                          </button>
+                          <button
+                            onClick={() => setStepDraft(null)}
+                            className="rounded-full bg-blush-100 px-4 py-1 text-sm font-bold"
+                          >
+                            Not now
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {canBreakDown && !isDrafting && (
                       <button
-                        onClick={() => startEdit(thought)}
-                        className="rounded-full bg-pond-100 px-3 py-1 text-sm"
+                        onClick={() => breakIntoSteps(thought)}
+                        disabled={breakingId === thought.id}
+                        className="mt-3 rounded-full bg-lavender-300 px-3 py-1 text-sm font-bold text-cocoa-700 disabled:opacity-40"
                       >
-                        Edit
+                        {breakingId === thought.id
+                          ? "Thinking... 🌸"
+                          : steps.length > 0
+                          ? "Add more steps"
+                          : "Break into steps"}
                       </button>
-                      <button
-                        onClick={() => deleteThought(thought.id)}
-                        className="rounded-full bg-blush-100 px-3 py-1 text-sm"
-                      >
-                        Delete
-                      </button>
-                    </div>
+                    )}
                   </div>
                 )}
               </li>
             );
           })}
         </ul>
+      )}
+
+      {/* UNDO BAR: appears after deleting */}
+      {pending.length > 0 && (
+        <div className="fixed bottom-28 left-1/2 z-40 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 flex-col gap-2">
+          {pending.map((p) => (
+            <div
+              key={p.key}
+              role="status"
+              className="flex items-center justify-between gap-3 rounded-2xl bg-cocoa-700 px-4 py-3 text-sm text-white shadow-lg"
+            >
+              <span className="min-w-0 truncate">Deleted: {p.label}</span>
+              <button
+                onClick={() => undoDelete(p.key)}
+                className="shrink-0 rounded-full bg-cream-50 px-4 py-1 font-bold text-cocoa-700"
+              >
+                Undo
+              </button>
+            </div>
+          ))}
+        </div>
       )}
     </section>
   );

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
 // The AI model we ask. If Google renames or retires it, change it here.
-const MODEL = "gemini-3.6-flash";
+const MODEL = "gemini-3.5-flash-lite";
 const LISTS = ["inbox", "todo", "plan", "remember"];
 const CATEGORIES = [
   "school_career",
@@ -65,7 +65,7 @@ export async function POST(request: Request) {
         typeof t?.text === "string" &&
         t.text.trim() !== ""
     )
-    .slice(0, 15)
+    .slice(0, 40)
     .map((t) => ({ id: t.id, text: t.text.slice(0, 1000) }));
 
   if (cleaned.length === 0) {
