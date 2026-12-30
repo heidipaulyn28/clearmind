@@ -15,8 +15,28 @@ export default function Home() {
     <AuthGate>
       <main className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-5 sm:p-8">
         <Greeting />
+        <div className="grid grid-cols-2 gap-3">
+          <Link
+            href="/write"
+            className="rounded-3xl bg-butter-100 p-5 text-center text-lg font-bold shadow-sm"
+          >
+            Quick write ✍️
+          </Link>
+          <Link
+            href="/todo"
+            className="rounded-3xl bg-pond-100 p-5 text-center text-lg font-bold shadow-sm"
+          >
+            Quick to-do ✅
+          </Link>
+        </div>
         <RescueMode />
         <TopThree />
+        <Link
+          href="/notes"
+          className="rounded-3xl bg-butter-100 p-5 text-center text-lg font-bold shadow-sm"
+        >
+          Open my notepad 📝
+        </Link>
         <Link
           href="/habits"
           className="rounded-3xl bg-sage-100 p-5 text-center text-lg font-bold shadow-sm"

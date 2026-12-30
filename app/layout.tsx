@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+﻿import type { Metadata, Viewport } from "next";
 import { Nunito, Quicksand } from "next/font/google";
 import "./globals.css";
 
@@ -13,8 +13,25 @@ const quicksand = Quicksand({
 });
 
 export const metadata: Metadata = {
-  title: "ClearMind ♡",
+  title: "ClearMind \u2661",
   description: "A little less overwhelm, one step at a time.",
+  applicationName: "ClearMind",
+  appleWebApp: {
+    capable: true,
+    title: "ClearMind",
+    statusBarStyle: "default",
+  },
+  icons: {
+    icon: [
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }],
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#b7d1a8",
 };
 
 export default function RootLayout({
