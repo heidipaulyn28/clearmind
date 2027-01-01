@@ -1,6 +1,7 @@
 import Link from "next/link";
 import AuthGate from "@/components/AuthGate";
 import BackupButtons from "@/components/BackupButtons";
+import SignOutButton from "@/components/SignOutButton";
 
 const rooms = [
   { href: "/inbox", title: "My inbox and organizer", note: "Organize thoughts, bulk add", color: "bg-butter-100" },
@@ -30,7 +31,8 @@ export default function MorePage() {
           <div className="text-sm">Coming soon</div>
         </div>
         <div className="mt-4">
-          <BackupButtons />
+          <SignOutButton />
+          <div className="mt-4"><BackupButtons /></div>
         </div>
       </main>
     </AuthGate>

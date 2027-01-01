@@ -2,12 +2,12 @@
 
 /* ClearMind color palette. Each color has a name we can use anywhere. */
 @theme {
-  --color-cream-50: #fff9ee;
-  --color-cream-100: #fff3dc;
+  --color-cream-50: #f8f5fd;
+  --color-cream-100: #efe8fb;
 
-  --color-sage-100: #e6efdf;
-  --color-sage-300: #b7d1a8;
-  --color-sage-600: #6e9460;
+  --color-sage-100: #ede7fa;
+  --color-sage-300: #cdbef0;
+  --color-sage-600: #7b5ea7;
 
   --color-pond-100: #e3f0fa;
   --color-pond-300: #b5d6ee;

@@ -53,6 +53,7 @@ export default function Bookshelf() {
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState<ColorKey>("sage");
   const fileRef = useRef<HTMLInputElement>(null);
+  const [counts, setCounts] = useState<Record<string, number>>({});
 
   const load = useCallback(async () => {
     const first = await supabase.from("shelf_books").select("*").order("sort_order", { ascending: true });
@@ -87,6 +88,13 @@ export default function Bookshelf() {
         if (s.path && s.signedUrl) map[s.path] = s.signedUrl;
       });
     }
+    const cres = await supabase.from("brain_dumps").select("category,custom_category_id");
+    const tally: Record<string, number> = {};
+    (cres.data ?? []).forEach((r: { category: string | null; custom_category_id: string | null }) => {
+      const k = r.custom_category_id ?? r.category;
+      if (k) tally[k] = (tally[k] ?? 0) + 1;
+    });
+    setCounts(tally);
     setCovers(map);
     setBooks(rows);
     setStatus("ready");
@@ -251,46 +259,67 @@ export default function Bookshelf() {
     const colors = COLORS[b.color] ?? COLORS.sage;
     const icon = DEFAULT_BOOKS.find((d) => d.key === b.category_key)?.icon ?? BOOK_ICON;
     const cover = b.cover_path ? covers[b.cover_path] : undefined;
-    const style = {
-      background: colors.bg,
-      borderColor: colors.bd,
-      backgroundImage: cover ? `url("${cover}")` : undefined,
-      backgroundSize: "cover",
-      backgroundPosition: "center",
-    };
-    const cls = `relative flex h-32 w-full flex-col items-center overflow-hidden rounded-l-md rounded-r-2xl border-2 shadow-sm ${
-      cover ? "justify-end pb-2" : "justify-center gap-2"
-    } ${editing && selectedId === b.id ? "ring-4 ring-sage-600" : ""}`;
+    const count = counts[b.custom_category_id ?? b.category_key ?? ""] ?? 0;
+    const ring = editing && selectedId === b.id ? "ring-4 ring-sage-600" : "";
     const inner = (
-      <>
-        <div className="absolute inset-y-0 left-0 w-3" style={{ background: colors.bd }} />
-        {!cover && (
-          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#5a4636" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            {icon.map((d, n) => (
-              <path key={n} d={d} />
-            ))}
-          </svg>
-        )}
-        <span className="ml-2 max-w-[90%] truncate rounded-full bg-cream-50 px-2 py-0.5 text-xs font-bold">{b.label}</span>
-        {editing && (
-          <span className="absolute right-1.5 top-1.5 rounded-full bg-white px-1.5 py-0.5 text-[10px] font-bold shadow">Edit</span>
-        )}
-      </>
+      <div className="relative h-52 w-full">
+        <div
+          className={`absolute inset-0 overflow-hidden rounded-[22px] border shadow-md ${ring}`}
+          style={{
+            background: colors.bg,
+            borderColor: colors.bd,
+            backgroundImage: cover ? `url("${cover}")` : undefined,
+            backgroundSize: "cover",
+            backgroundPosition: "center",
+          }}
+        >
+          {!cover && (
+            <div className="flex h-3/5 items-center justify-center">
+              <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#5a4636" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {icon.map((d, n) => (
+                  <path key={n} d={d} />
+                ))}
+              </svg>
+            </div>
+          )}
+        </div>
+        <div className="absolute right-[-6px] top-[28%] flex h-9 w-14 items-center justify-center rounded-l-2xl border border-dashed border-cocoa-500/40 bg-cream-50 shadow">
+          <span className="flex h-5 w-5 items-center justify-center rounded-full border border-cocoa-500/50">
+            <span className="h-0.5 w-2.5 rounded bg-cocoa-500/60" />
+          </span>
+        </div>
+        <div className="absolute inset-x-[-4px] bottom-3 rounded-xl bg-cream-50 p-1 shadow">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-cocoa-500/40 px-3 py-1.5">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold">{b.label}</div>
+              <div className="text-xs text-cocoa-500">
+                {count} {count === 1 ? "thought" : "thoughts"}
+              </div>
+            </div>
+            {editing ? (
+              <span className="text-xs font-bold">Edit</span>
+            ) : (
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8a6a55" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M9 6l6 6-6 6" />
+              </svg>
+            )}
+          </div>
+        </div>
+      </div>
     );
     if (editing) {
       return (
-        <button type="button" onClick={() => pick(b)} className={cls} style={style}>
+        <button type="button" onClick={() => pick(b)} className="block w-full text-left">
           {inner}
         </button>
       );
     }
     return (
-      <Link href={`/shelf/${b.id}`} className={cls} style={style}>
+      <Link href={`/shelf/${b.id}`} className="block w-full">
         {inner}
       </Link>
     );
   }
-
   if (status === "loading") return <p className="font-semibold">Opening your bookshelf...</p>;
   if (status === "error") {
     return (
@@ -303,7 +332,7 @@ export default function Bookshelf() {
     );
   }
 
-  const rows = chunk(books, 3);
+  const rows = chunk(books, 2);
 
   return (
     <section>
@@ -432,7 +461,7 @@ export default function Bookshelf() {
       <div className="flex flex-col gap-4">
         {rows.map((row, i) => (
           <div key={i}>
-            <div className="grid grid-cols-3 gap-3 px-1">
+            <div className="grid grid-cols-2 gap-5 px-2">
               {row.map((b) => (
                 <Tile key={b.id} b={b} />
               ))}

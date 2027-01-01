@@ -127,15 +127,6 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
 
   return (
     <>
-      <div className="mx-auto flex w-full max-w-2xl items-center justify-between gap-3 px-5 pt-4 text-sm text-cocoa-500 sm:px-8">
-        <span className="truncate">Signed in as {user.email}</span>
-        <button
-          onClick={signOut}
-          className="shrink-0 rounded-full bg-lavender-100 px-4 py-1 font-bold text-cocoa-700"
-        >
-          Sign out
-        </button>
-      </div>
       {children}
     </>
   );
