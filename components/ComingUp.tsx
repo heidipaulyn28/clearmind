@@ -11,6 +11,7 @@ type Item = {
   done: boolean;
   due_date: string | null;
   due_time: string | null;
+  repeat_rule: string | null;
 };
 
 type Draft = {
@@ -23,7 +24,7 @@ type Draft = {
 
 type Group = "past" | "today" | "tomorrow" | "week" | "later";
 
-const COLUMNS = "id,text,title,list,done,due_date,due_time";
+const COLUMNS = "id,text,title,list,done,due_date,due_time,repeat_rule";
 
 const GROUPS: { key: Group; label: string }[] = [
   { key: "past", label: "Waiting for a new day 🌱" },
@@ -32,6 +33,18 @@ const GROUPS: { key: Group; label: string }[] = [
   { key: "week", label: "This week" },
   { key: "later", label: "Later" },
 ];
+
+const REPEATS: { key: string; label: string }[] = [
+  { key: "daily", label: "Every day" },
+  { key: "weekdays", label: "Weekdays (Mon to Fri)" },
+  { key: "weekly", label: "Every week" },
+  { key: "monthly", label: "Every month" },
+  { key: "yearly", label: "Every year" },
+];
+
+function repeatLabel(rule: string | null) {
+  return REPEATS.find((r) => r.key === rule)?.label ?? "";
+}
 
 // Turns a Date into text like 2026-12-28 using YOUR time zone.
 function toYMD(d: Date) {
@@ -88,6 +101,7 @@ export default function ComingUp() {
   const [pickedId, setPickedId] = useState("");
   const [pickedDate, setPickedDate] = useState("");
   const [pickedTime, setPickedTime] = useState("");
+  const [pickedRepeat, setPickedRepeat] = useState("");
 
   // AI date finding
   const [drafts, setDrafts] = useState<Draft[] | null>(null);
@@ -100,14 +114,16 @@ export default function ComingUp() {
         .from("brain_dumps")
         .select(COLUMNS)
         .not("due_date", "is", null)
-        .eq("done", false).in("status", ["not_started", "in_progress"]).in("status", ["not_started", "in_progress"])
+        .eq("done", false)
+        .in("status", ["not_started", "in_progress"])
         .order("due_date", { ascending: true })
         .order("due_time", { ascending: true, nullsFirst: false }),
       supabase
         .from("brain_dumps")
         .select(COLUMNS)
         .is("due_date", null)
-        .eq("done", false).in("status", ["not_started", "in_progress"]).in("status", ["not_started", "in_progress"])
+        .eq("done", false)
+        .in("status", ["not_started", "in_progress"])
         .in("list", ["todo", "plan"])
         .order("created_at", { ascending: false })
         .limit(100),
@@ -134,14 +150,21 @@ export default function ComingUp() {
   async function changeDate(
     id: string,
     date: string | null,
-    time?: string | null
+    time?: string | null,
+    repeat?: string | null
   ) {
     setMessage("");
-    const changes: { due_date: string | null; due_time?: string | null } = {
-      due_date: date,
-    };
+    const changes: {
+      due_date: string | null;
+      due_time?: string | null;
+      repeat_rule?: string | null;
+    } = { due_date: date };
     if (time !== undefined) changes.due_time = time;
-    if (date === null) changes.due_time = null;
+    if (repeat !== undefined) changes.repeat_rule = repeat;
+    if (date === null) {
+      changes.due_time = null;
+      changes.repeat_rule = null;
+    }
 
     const { error } = await supabase
       .from("brain_dumps")
@@ -155,6 +178,19 @@ export default function ComingUp() {
     return true;
   }
 
+  async function changeRepeat(id: string, rule: string) {
+    setMessage("");
+    const { error } = await supabase
+      .from("brain_dumps")
+      .update({ repeat_rule: rule === "" ? null : rule })
+      .eq("id", id);
+    if (error) {
+      setMessage(`I couldn't change that: ${error.message}`);
+      return;
+    }
+    await load();
+  }
+
   async function markDone(id: string) {
     setMessage("");
     const { error } = await supabase
@@ -165,16 +201,23 @@ export default function ComingUp() {
       setMessage(`I couldn't update that: ${error.message}`);
       return;
     }
+    // If it repeats, the next one is created for you. This reloads to show it.
     await load();
   }
 
   async function addDate() {
     if (!pickedId || !pickedDate) return;
-    const ok = await changeDate(pickedId, pickedDate, pickedTime || null);
+    const ok = await changeDate(
+      pickedId,
+      pickedDate,
+      pickedTime || null,
+      pickedRepeat === "" ? null : pickedRepeat
+    );
     if (ok) {
       setPickedId("");
       setPickedDate("");
       setPickedTime("");
+      setPickedRepeat("");
     }
   }
 
@@ -183,7 +226,7 @@ export default function ComingUp() {
   async function findDates() {
     setFindMessage("");
     setMessage("");
-    const toCheck = undated.slice(0, 40);
+    const toCheck = undated.slice(0, 15);
     if (toCheck.length === 0) {
       setFindMessage("Everything already has a date, so there's nothing to look through. 🌸");
       return;
@@ -270,7 +313,9 @@ export default function ComingUp() {
     <section className="rounded-3xl bg-pond-100 p-5 shadow-sm">
       <h2 className="text-xl font-bold">Coming up 🗓️</h2>
       <p className="mt-1 text-sm text-cocoa-500">
-        Dates you choose appear here. Plans can change, and any date can be moved.
+        Dates you choose appear here. Plans can change, and any date can be
+        moved. When you finish a repeating task, the next one appears on its
+        own.
       </p>
 
       {message && (
@@ -314,6 +359,7 @@ export default function ComingUp() {
                             <p className="text-xs text-cocoa-500">
                               {item.due_date && prettyDate(item.due_date)}
                               {item.due_time && ` · ${prettyTime(item.due_time)}`}
+                              {item.repeat_rule && ` · 🔁 ${repeatLabel(item.repeat_rule)}`}
                             </p>
                           </div>
                         </div>
@@ -336,6 +382,21 @@ export default function ComingUp() {
                               }
                               className="rounded-full bg-lavender-100 px-2 py-1 text-xs text-cocoa-700"
                             />
+                          </label>
+                          <label className="text-xs text-cocoa-500">
+                            Repeat:{" "}
+                            <select
+                              value={item.repeat_rule ?? ""}
+                              onChange={(e) => changeRepeat(item.id, e.target.value)}
+                              className="rounded-full bg-lavender-100 px-2 py-1 text-xs text-cocoa-700"
+                            >
+                              <option value="">Doesn&apos;t repeat</option>
+                              {REPEATS.map((r) => (
+                                <option key={r.key} value={r.key}>
+                                  {r.label}
+                                </option>
+                              ))}
+                            </select>
                           </label>
                           <button
                             onClick={() => changeDate(item.id, null)}
@@ -508,6 +569,21 @@ export default function ComingUp() {
                       onChange={(e) => setPickedTime(e.target.value)}
                       className="rounded-full bg-white px-3 py-1 text-sm text-cocoa-700"
                     />
+                  </label>
+                  <label className="text-sm text-cocoa-500">
+                    Repeat:{" "}
+                    <select
+                      value={pickedRepeat}
+                      onChange={(e) => setPickedRepeat(e.target.value)}
+                      className="rounded-full bg-white px-3 py-1 text-sm text-cocoa-700"
+                    >
+                      <option value="">Doesn&apos;t repeat</option>
+                      {REPEATS.map((r) => (
+                        <option key={r.key} value={r.key}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
                   </label>
                   <button
                     onClick={addDate}

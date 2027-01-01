@@ -35,6 +35,8 @@ type Thought = {
   title: string | null;
   priority: Priority | null;
   status: Status;
+  custom_category_id: string | null;
+  sort_order: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -49,6 +51,8 @@ type Subtask = {
 };
 
 type StepDraft = { thoughtId: string; steps: string[] };
+
+type CustomCat = { id: string; label: string; emoji: string };
 
 type Suggestion = {
   id: string;
@@ -157,10 +161,19 @@ export default function BrainDump() {
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const [activeTab, setActiveTab] = useState<ListName>("inbox");
-  const [categoryFilter, setCategoryFilter] = useState<CategoryKey | "all">("all");
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [priorityFilter, setPriorityFilter] = useState<Priority | "all" | "none">("all");
   const [statusFilter, setStatusFilter] = useState<Status | "active" | "all">("all");
-  const [sortMode, setSortMode] = useState<"newest" | "priority">("newest");
+  const [sortMode, setSortMode] = useState<"newest" | "priority" | "mine">("newest");
+
+  // My own categories and my own order
+  const [customCats, setCustomCats] = useState<CustomCat[]>([]);
+  const [manageCats, setManageCats] = useState(false);
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatEmoji, setNewCatEmoji] = useState("\u{1F3F7}\uFE0F");
+  const [confirmCatId, setConfirmCatId] = useState<string | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overId, setOverId] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
@@ -215,6 +228,12 @@ export default function BrainDump() {
         setSubtasks(stepData as Subtask[]);
       }
 
+      const { data: catData } = await supabase
+        .from("custom_categories")
+        .select("id,label,emoji")
+        .order("created_at", { ascending: true });
+      if (catData) setCustomCats(catData as CustomCat[]);
+
       setLoading(false);
     }
     load();
@@ -251,13 +270,23 @@ export default function BrainDump() {
   async function updateThought(
     id: string,
     changes: Partial<
-      Pick<Thought, "list" | "category" | "title" | "done" | "priority" | "status">
+      Pick<
+        Thought,
+        | "list"
+        | "category"
+        | "title"
+        | "done"
+        | "priority"
+        | "status"
+        | "custom_category_id"
+        | "sort_order"
+      >
     >
   ): Promise<boolean> {
     setErrorMessage("");
     const { data, error } = await supabase
       .from("brain_dumps")
-      .update(changes)
+      .update(changes.category ? { ...changes, custom_category_id: null } : changes)
       .eq("id", id)
       .select()
       .single();
@@ -292,6 +321,116 @@ export default function BrainDump() {
     setText("");
     setSearchTerm("");
     setActiveTab("inbox");
+  }
+
+  // ---------- MY OWN CATEGORIES ----------
+
+  function catValue(t: Thought): string {
+    return t.category ?? (t.custom_category_id ? `custom:${t.custom_category_id}` : "");
+  }
+
+  function categoryChanges(value: string) {
+    if (value === "") return { category: null, custom_category_id: null };
+    if (value.startsWith("custom:")) {
+      return { category: null, custom_category_id: value.slice(7) };
+    }
+    return { category: value as CategoryKey, custom_category_id: null };
+  }
+
+  function catBadge(t: Thought) {
+    return categoryInfo(t.category) ?? customCats.find((c) => c.id === t.custom_category_id);
+  }
+
+  async function addCustomCat() {
+    const label = newCatName.trim();
+    if (label === "" || customCats.length >= 30) return;
+    setErrorMessage("");
+    const emoji = newCatEmoji.trim() || "\u{1F3F7}\uFE0F";
+    const { data, error } = await supabase
+      .from("custom_categories")
+      .insert({ label: label.slice(0, 30), emoji })
+      .select("id,label,emoji")
+      .single();
+    if (error) {
+      setErrorMessage(`I couldn't save that category: ${error.message}`);
+      return;
+    }
+    setCustomCats((prev) => [...prev, data as CustomCat]);
+    setNewCatName("");
+  }
+
+  async function removeCustomCat(id: string) {
+    setErrorMessage("");
+    const { error } = await supabase.from("custom_categories").delete().eq("id", id);
+    if (error) {
+      setErrorMessage(`I couldn't remove that category: ${error.message}`);
+      return;
+    }
+    setCustomCats((prev) => prev.filter((c) => c.id !== id));
+    setThoughts((prev) =>
+      prev.map((t) => (t.custom_category_id === id ? { ...t, custom_category_id: null } : t))
+    );
+    setConfirmCatId(null);
+    if (categoryFilter === `custom:${id}`) setCategoryFilter("all");
+  }
+
+  // ---------- MY OWN ORDER ----------
+
+  async function reorder(ids: string[]) {
+    const changes: { id: string; value: number }[] = [];
+    ids.forEach((id, i) => {
+      const t = thoughts.find((x) => x.id === id);
+      const value = (i + 1) * 1000;
+      if (t && t.sort_order !== value) changes.push({ id, value });
+    });
+    if (changes.length === 0) return;
+
+    setErrorMessage("");
+    const before = thoughts;
+    setThoughts((prev) =>
+      prev.map((t) => {
+        const c = changes.find((x) => x.id === t.id);
+        return c ? { ...t, sort_order: c.value } : t;
+      })
+    );
+
+    const results = await Promise.all(
+      changes.map((c) =>
+        supabase.from("brain_dumps").update({ sort_order: c.value }).eq("id", c.id)
+      )
+    );
+    const failed = results.find((r) => r.error);
+    if (failed?.error) {
+      setThoughts(before);
+      setErrorMessage(
+        `I couldn't save the new order: ${failed.error.message}. Nothing was lost.`
+      );
+    }
+  }
+
+  function moveBy(id: string, delta: number) {
+    const ids = visibleThoughts.map((t) => t.id);
+    const i = ids.indexOf(id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    setMenuId(null);
+    reorder(ids);
+  }
+
+  function dropOn(targetId: string) {
+    const from = dragId;
+    setDragId(null);
+    setOverId(null);
+    if (!from || from === targetId) return;
+    const shown = visibleThoughts.map((t) => t.id);
+    const fromIdx = shown.indexOf(from);
+    const toIdx = shown.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const ids = shown.filter((x) => x !== from);
+    const at = ids.indexOf(targetId);
+    ids.splice(fromIdx < toIdx ? at + 1 : at, 0, from);
+    reorder(ids);
   }
 
   // ---------- DELETING (with Undo) ----------
@@ -655,7 +794,11 @@ export default function BrainDump() {
     : liveThoughts.filter((t) => t.list === activeTab);
 
   if (categoryFilter !== "all") {
-    visibleThoughts = visibleThoughts.filter((t) => t.category === categoryFilter);
+    visibleThoughts = visibleThoughts.filter((t) =>
+      categoryFilter.startsWith("custom:")
+        ? t.custom_category_id === categoryFilter.slice(7)
+        : t.category === categoryFilter
+    );
   }
 
   if (priorityFilter !== "all") {
@@ -674,6 +817,15 @@ export default function BrainDump() {
 
   if (!isSearching && activeTab === "todo" && hideDone) {
     visibleThoughts = visibleThoughts.filter((t) => !t.done);
+  }
+
+  if (sortMode === "mine") {
+    visibleThoughts = [...visibleThoughts].sort((a, b) => {
+      const ao = a.sort_order ?? Number.POSITIVE_INFINITY;
+      const bo = b.sort_order ?? Number.POSITIVE_INFINITY;
+      if (ao === bo) return b.created_at.localeCompare(a.created_at);
+      return ao < bo ? -1 : 1;
+    });
   }
 
   if (sortMode === "priority") {
@@ -910,14 +1062,17 @@ export default function BrainDump() {
           Category:{" "}
           <select
             value={categoryFilter}
-            onChange={(e) =>
-              setCategoryFilter(e.target.value as CategoryKey | "all")
-            }
+            onChange={(e) => setCategoryFilter(e.target.value)}
             className="rounded-full bg-cream-50 px-3 py-1 text-sm text-cocoa-700"
           >
             <option value="all">All</option>
             {CATEGORIES.map((c) => (
               <option key={c.key} value={c.key}>
+                {c.emoji} {c.label}
+              </option>
+            ))}
+            {customCats.map((c) => (
+              <option key={c.id} value={`custom:${c.id}`}>
                 {c.emoji} {c.label}
               </option>
             ))}
@@ -966,11 +1121,14 @@ export default function BrainDump() {
           Sort:{" "}
           <select
             value={sortMode}
-            onChange={(e) => setSortMode(e.target.value as "newest" | "priority")}
+            onChange={(e) =>
+              setSortMode(e.target.value as "newest" | "priority" | "mine")
+            }
             className="rounded-full bg-cream-50 px-3 py-1 text-sm text-cocoa-700"
           >
             <option value="newest">Newest first</option>
             <option value="priority">Priority first</option>
+            <option value="mine">My own order</option>
           </select>
         </label>
 
@@ -996,7 +1154,102 @@ export default function BrainDump() {
         >
           {selectMode ? "Done selecting" : "Select several"}
         </button>
+
+        <button
+          onClick={() => setManageCats((v) => !v)}
+          aria-pressed={manageCats}
+          className={`rounded-full px-3 py-1 text-xs font-bold ${
+            manageCats ? "bg-sage-600 text-white" : "bg-lavender-100 text-cocoa-700"
+          }`}
+        >
+          {"\u{1F3F7}\uFE0F"} My own categories
+        </button>
       </div>
+
+      {sortMode === "mine" && !isSearching && (
+        <p className="mt-2 text-xs text-cocoa-500">
+          On a computer, drag the {"\u283F"} handle to reorder. On a phone, use {"\u22EF"}{" "}
+          and then Move up or Move down.
+        </p>
+      )}
+
+      {manageCats && (
+        <div className="mt-3 rounded-2xl bg-lavender-100 p-4 text-sm">
+          <p className="font-bold">My own categories</p>
+          <p className="mt-1 text-xs text-cocoa-500">
+            Make your own labels, like &quot;Pottery club&quot;. Removing a category never
+            deletes thoughts. They just lose that label.
+          </p>
+
+          {customCats.length > 0 && (
+            <ul className="mt-3 flex flex-col gap-2">
+              {customCats.map((c) => (
+                <li
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 rounded-2xl bg-cream-50 px-3 py-2"
+                >
+                  <span className="min-w-0 truncate">
+                    {c.emoji} {c.label}
+                  </span>
+                  {confirmCatId === c.id ? (
+                    <span className="flex shrink-0 gap-2">
+                      <button
+                        onClick={() => removeCustomCat(c.id)}
+                        className="rounded-full bg-blush-300 px-3 py-1 text-xs font-bold"
+                      >
+                        Yes, remove
+                      </button>
+                      <button
+                        onClick={() => setConfirmCatId(null)}
+                        className="rounded-full bg-white px-3 py-1 text-xs font-bold"
+                      >
+                        Keep it
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      onClick={() => setConfirmCatId(c.id)}
+                      className="shrink-0 rounded-full bg-blush-100 px-3 py-1 text-xs font-bold"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={newCatEmoji}
+              maxLength={8}
+              onChange={(e) => setNewCatEmoji(e.target.value)}
+              aria-label="Emoji for the category"
+              className="w-16 rounded-2xl border-2 border-butter-300 bg-white px-3 py-2 text-center focus:outline-none focus:border-sage-600"
+            />
+            <input
+              type="text"
+              value={newCatName}
+              maxLength={30}
+              onChange={(e) => setNewCatName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") addCustomCat();
+              }}
+              placeholder="Name your category"
+              aria-label="Category name"
+              className="min-w-0 flex-1 rounded-2xl border-2 border-butter-300 bg-white px-3 py-2 focus:outline-none focus:border-sage-600"
+            />
+            <button
+              onClick={addCustomCat}
+              disabled={newCatName.trim() === "" || customCats.length >= 30}
+              className="rounded-full bg-sage-600 px-4 py-2 font-bold text-white disabled:opacity-40"
+            >
+              Add
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* BAR FOR SELECTING SEVERAL */}
       {selectMode && (
@@ -1071,7 +1324,7 @@ export default function BrainDump() {
         <ul className="mt-4 flex flex-col gap-3">
           {visibleThoughts.map((thought) => {
             const home = LISTS.find((l) => l.key === thought.list);
-            const cat = categoryInfo(thought.category);
+            const cat = catBadge(thought);
             const priority = PRIORITIES.find((p) => p.key === thought.priority);
             const statusInfo = STATUSES.find((s) => s.key === thought.status);
             const steps = subtasks
@@ -1087,8 +1340,22 @@ export default function BrainDump() {
             return (
               <li
                 key={thought.id}
+                onDragOver={(e) => {
+                  if (dragId) {
+                    e.preventDefault();
+                    if (overId !== thought.id) setOverId(thought.id);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  dropOn(thought.id);
+                }}
                 className={`rounded-2xl bg-cream-50 p-4 ${muted ? "opacity-70" : ""} ${
                   isSelected ? "ring-2 ring-sage-600" : ""
+                } ${dragId === thought.id ? "opacity-40" : ""} ${
+                  dragId && overId === thought.id && dragId !== thought.id
+                    ? "ring-2 ring-lavender-300"
+                    : ""
                 }`}
               >
                 {editingId === thought.id ? (
@@ -1118,6 +1385,28 @@ export default function BrainDump() {
                 ) : (
                   <div>
                     <div className="flex items-start gap-3">
+                      {sortMode === "mine" && !isSearching && !selectMode && (
+                        <span
+                          draggable
+                          onDragStart={(e) => {
+                            const row = e.currentTarget.closest("li");
+                            if (row) e.dataTransfer.setDragImage(row, 20, 20);
+                            e.dataTransfer.setData("text/plain", thought.id);
+                            e.dataTransfer.effectAllowed = "move";
+                            setDragId(thought.id);
+                          }}
+                          onDragEnd={() => {
+                            setDragId(null);
+                            setOverId(null);
+                          }}
+                          title="Drag to reorder"
+                          aria-hidden="true"
+                          className="mt-1 hidden shrink-0 cursor-grab select-none text-xl text-cocoa-500 sm:block"
+                        >
+                          {"\u283F"}
+                        </span>
+                      )}
+
                       {selectMode && (
                         <input
                           type="checkbox"
@@ -1237,20 +1526,20 @@ export default function BrainDump() {
                             <label className="text-xs text-cocoa-500">
                               Category
                               <select
-                                value={thought.category ?? ""}
+                                value={catValue(thought)}
                                 onChange={(e) =>
-                                  updateThought(thought.id, {
-                                    category:
-                                      e.target.value === ""
-                                        ? null
-                                        : (e.target.value as CategoryKey),
-                                  })
+                                  updateThought(thought.id, categoryChanges(e.target.value))
                                 }
                                 className="mt-1 w-full rounded-full bg-lavender-100 px-3 py-2 text-sm text-cocoa-700"
                               >
                                 <option value="">None</option>
                                 {CATEGORIES.map((c) => (
                                   <option key={c.key} value={c.key}>
+                                    {c.emoji} {c.label}
+                                  </option>
+                                ))}
+                                {customCats.map((c) => (
+                                  <option key={c.id} value={`custom:${c.id}`}>
                                     {c.emoji} {c.label}
                                   </option>
                                 ))}
@@ -1296,6 +1585,24 @@ export default function BrainDump() {
                                 ))}
                               </select>
                             </label>
+                            {sortMode === "mine" && !isSearching && (
+                              <div className="flex gap-2">
+                                <button
+                                  role="menuitem"
+                                  onClick={() => moveBy(thought.id, -1)}
+                                  className="flex-1 rounded-full bg-sage-100 px-3 py-2 text-sm font-bold"
+                                >
+                                  {"\u2191"} Move up
+                                </button>
+                                <button
+                                  role="menuitem"
+                                  onClick={() => moveBy(thought.id, 1)}
+                                  className="flex-1 rounded-full bg-sage-100 px-3 py-2 text-sm font-bold"
+                                >
+                                  {"\u2193"} Move down
+                                </button>
+                              </div>
+                            )}
                             <button
                               role="menuitem"
                               onClick={() => startEdit(thought)}

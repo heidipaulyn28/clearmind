@@ -1,4 +1,6 @@
-﻿import type { Metadata, Viewport } from "next";
+import SwRegister from "@/components/SwRegister";
+import BottomNav from "@/components/BottomNav";
+import type { Metadata, Viewport } from "next";
 import { Nunito, Quicksand } from "next/font/google";
 import "./globals.css";
 
@@ -44,8 +46,10 @@ export default function RootLayout({
       lang="en"
       className={`${nunito.variable} ${quicksand.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col" suppressHydrationWarning>
+      <body className="min-h-full flex flex-col pb-20" suppressHydrationWarning>
         {children}
+      <SwRegister />
+        <BottomNav />
       </body>
     </html>
   );
