@@ -1,6 +1,7 @@
 import SwRegister from "@/components/SwRegister";
 import BottomNav from "@/components/BottomNav";
 import type { Metadata, Viewport } from "next";
+import { Suspense } from "react";
 import { Nunito, Quicksand } from "next/font/google";
 import "./globals.css";
 
@@ -49,7 +50,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col pb-20" suppressHydrationWarning>
         {children}
       <SwRegister />
-        <BottomNav />
+        <Suspense fallback={null}><BottomNav /></Suspense>
       </body>
     </html>
   );
